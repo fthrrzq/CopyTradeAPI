@@ -1,0 +1,6 @@
+@CopyTradeAPI_HostAddress = http://localhost:5248
+
+GET {{CopyTradeAPI_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

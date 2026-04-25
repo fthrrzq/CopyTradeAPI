@@ -1,0 +1,241 @@
+-- Create database
+CREATE DATABASE IF NOT EXISTS copytrade_db;
+USE copytrade_db;
+
+-- =====================================================
+-- Table: masters
+-- =====================================================
+CREATE TABLE IF NOT EXISTS masters (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    master_name VARCHAR(100) NOT NULL,
+    api_key VARCHAR(64) NOT NULL UNIQUE,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- =====================================================
+-- Table: slaves
+-- =====================================================
+CREATE TABLE IF NOT EXISTS slaves (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    slave_name VARCHAR(100) NOT NULL,
+    api_key VARCHAR(64) NOT NULL UNIQUE,
+    master_id INT NOT NULL,
+    copy_multiplier DECIMAL(10,2) DEFAULT 1.00,
+    is_active BOOLEAN DEFAULT TRUE,
+    last_signal_id INT DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (master_id) REFERENCES masters(id) ON DELETE RESTRICT,
+    INDEX idx_master_id (master_id),
+    INDEX idx_api_key (api_key)
+);
+
+-- =====================================================
+-- Table: signals
+-- =====================================================
+CREATE TABLE IF NOT EXISTS signals (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    master_id INT NOT NULL,
+    order_type VARCHAR(20) NOT NULL,
+    symbol VARCHAR(20) NOT NULL,
+    volume DOUBLE NOT NULL,
+    price DOUBLE NOT NULL,
+    sl DOUBLE DEFAULT 0,
+    tp DOUBLE DEFAULT 0,
+    comment VARCHAR(100) NULL,
+    magic INT DEFAULT 0,
+    expiration DATETIME NULL,
+    signal_type VARCHAR(20) NOT NULL DEFAULT 'ENTRY',
+    ticket INT NULL,
+    status VARCHAR(20) DEFAULT 'PENDING',
+    is_processed BOOLEAN DEFAULT FALSE,
+    processed_by INT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    processed_at DATETIME NULL,
+    FOREIGN KEY (master_id) REFERENCES masters(id) ON DELETE CASCADE,
+    FOREIGN KEY (processed_by) REFERENCES slaves(id),
+    INDEX idx_master_processed (master_id, is_processed, status),
+    INDEX idx_created_at (created_at),
+    INDEX idx_status (status)
+);
+
+-- =====================================================
+-- Table: execution_logs
+-- =====================================================
+CREATE TABLE IF NOT EXISTS execution_logs (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    slave_id INT NOT NULL,
+    signal_id INT NOT NULL,
+    action VARCHAR(20) NOT NULL,
+    result_ticket INT NULL,
+    result_message VARCHAR(500) NULL,
+    is_success BOOLEAN NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (slave_id) REFERENCES slaves(id) ON DELETE CASCADE,
+    FOREIGN KEY (signal_id) REFERENCES signals(id) ON DELETE CASCADE,
+    INDEX idx_signal_id (signal_id),
+    INDEX idx_slave_id (slave_id),
+    INDEX idx_created_at (created_at)
+);
+
+-- =====================================================
+-- Insert sample data
+-- =====================================================
+
+-- Insert sample master
+INSERT INTO masters (master_name, api_key, is_active) VALUES 
+('Master Trader 1', 'master_api_key_1234567890abcdef', TRUE),
+('Master Trader 2', 'master_api_key_abcdef1234567890', TRUE);
+
+-- Insert sample slaves
+INSERT INTO slaves (slave_name, api_key, master_id, copy_multiplier, is_active) VALUES 
+('Slave EA 1', 'slave_api_key_1111111111111111', 1, 1.0, TRUE),
+('Slave EA 2', 'slave_api_key_2222222222222222', 1, 0.5, TRUE),
+('Slave EA 3', 'slave_api_key_3333333333333333', 2, 2.0, TRUE);
+
+-- Insert sample signals
+INSERT INTO signals (master_id, order_type, symbol, volume, price, sl, tp, comment, magic, signal_type, status) VALUES 
+(1, 'OP_BUY', 'EURUSD', 0.1, 1.09500, 1.09000, 1.10500, 'Sample trade 1', 123456, 'ENTRY', 'PENDING'),
+(1, 'OP_SELL', 'GBPUSD', 0.2, 1.28500, 1.29000, 1.27500, 'Sample trade 2', 123456, 'ENTRY', 'EXECUTED'),
+(2, 'OP_BUY', 'XAUUSD', 0.05, 2050.50, 2045.00, 2060.00, 'Gold trade', 789012, 'ENTRY', 'PENDING');
+
+-- Insert sample execution logs
+INSERT INTO execution_logs (slave_id, signal_id, action, result_ticket, result_message, is_success) VALUES 
+(1, 2, 'EXECUTE', 10001, 'Order executed successfully', TRUE),
+(2, 2, 'EXECUTE', 10002, 'Order executed successfully', TRUE),
+(1, 1, 'EXECUTE', 10003, 'Failed: invalid price', FALSE);
+
+-- =====================================================
+-- Create views for easier querying
+-- =====================================================
+
+-- View: active_signals
+CREATE OR REPLACE VIEW active_signals AS
+SELECT 
+    s.id AS signal_id,
+    s.order_type,
+    s.symbol,
+    s.volume,
+    s.price,
+    s.sl,
+    s.tp,
+    s.comment,
+    s.magic,
+    s.created_at,
+    m.master_name,
+    m.id AS master_id
+FROM signals s
+JOIN masters m ON s.master_id = m.id
+WHERE s.status = 'PENDING' 
+  AND s.is_processed = FALSE
+ORDER BY s.created_at ASC;
+
+-- View: slave_performance
+CREATE OR REPLACE VIEW slave_performance AS
+SELECT 
+    sl.id AS slave_id,
+    sl.slave_name,
+    m.master_name,
+    COUNT(el.id) AS total_executions,
+    SUM(CASE WHEN el.is_success = TRUE THEN 1 ELSE 0 END) AS successful_executions,
+    SUM(CASE WHEN el.is_success = FALSE THEN 1 ELSE 0 END) AS failed_executions,
+    ROUND(SUM(CASE WHEN el.is_success = TRUE THEN 1 ELSE 0 END) * 100.0 / COUNT(el.id), 2) AS success_rate
+FROM slaves sl
+JOIN masters m ON sl.master_id = m.id
+LEFT JOIN execution_logs el ON sl.id = el.slave_id
+GROUP BY sl.id, sl.slave_name, m.master_name;
+
+-- View: master_stats
+CREATE OR REPLACE VIEW master_stats AS
+SELECT 
+    m.id AS master_id,
+    m.master_name,
+    COUNT(DISTINCT s.id) AS total_signals,
+    COUNT(DISTINCT sl.id) AS total_slaves,
+    COUNT(DISTINCT el.id) AS total_executions,
+    SUM(CASE WHEN s.status = 'EXECUTED' THEN 1 ELSE 0 END) AS executed_signals,
+    SUM(CASE WHEN s.status = 'FAILED' THEN 1 ELSE 0 END) AS failed_signals
+FROM masters m
+LEFT JOIN signals s ON m.id = s.master_id
+LEFT JOIN slaves sl ON m.id = sl.master_id
+LEFT JOIN execution_logs el ON s.id = el.signal_id
+GROUP BY m.id, m.master_name;
+
+-- =====================================================
+-- Create stored procedures
+-- =====================================================
+
+DELIMITER //
+
+-- Get pending signals for slave
+CREATE PROCEDURE GetPendingSignalsForSlave(IN p_slave_id INT)
+BEGIN
+    DECLARE v_master_id INT;
+    
+    SELECT master_id INTO v_master_id FROM slaves WHERE id = p_slave_id AND is_active = TRUE;
+    
+    IF v_master_id IS NOT NULL THEN
+        SELECT * FROM signals 
+        WHERE master_id = v_master_id 
+          AND is_processed = FALSE 
+          AND status = 'PENDING'
+        ORDER BY created_at ASC
+        LIMIT 1;
+    END IF;
+END //
+
+-- Clean old logs (delete logs older than 30 days)
+CREATE PROCEDURE CleanOldLogs()
+BEGIN
+    DELETE FROM execution_logs 
+    WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
+END //
+
+DELIMITER ;
+
+-- =====================================================
+-- Create triggers
+-- =====================================================
+
+DELIMITER //
+
+-- Trigger: update last_signal_id on slave when signal is processed
+CREATE TRIGGER update_slave_last_signal
+AFTER UPDATE ON signals
+FOR EACH ROW
+BEGIN
+    IF NEW.is_processed = TRUE AND NEW.processed_by IS NOT NULL THEN
+        UPDATE slaves 
+        SET last_signal_id = NEW.id 
+        WHERE id = NEW.processed_by;
+    END IF;
+END //
+
+DELIMITER ;
+
+-- =====================================================
+-- Query examples
+-- =====================================================
+
+-- Get all pending signals
+-- SELECT * FROM active_signals;
+
+-- Get slave performance
+-- SELECT * FROM slave_performance;
+
+-- Get master statistics
+-- SELECT * FROM master_stats;
+
+-- Get signals with their execution status
+-- SELECT 
+--     s.id,
+--     s.order_type,
+--     s.symbol,
+--     s.volume,
+--     s.price,
+--     s.status,
+--     COUNT(el.id) AS execution_count,
+--     SUM(CASE WHEN el.is_success = TRUE THEN 1 ELSE 0 END) AS success_count
+-- FROM signals s
+-- LEFT JOIN execution_logs el ON s.id = el.signal_id
+-- GROUP BY s.id;
